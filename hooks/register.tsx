@@ -67,6 +67,9 @@ const WRITE_RETRY_MS = 20
 // this long with no picture shown in it (looked at this often), to start again at the next hover.
 const WINDOW_IDLE_MS = 5 * 60 * 1000
 const IDLE_CHECK_MS = 60 * 1000
+// The window opens once the pointer has stayed this long on a picture: one passing over pictures on
+// its way opens none.
+const HOVER_MS = 150
 // A PNG drawn in cells past this many pixels is shrunk by a converter where there is one, quicker
 // than decoding it here.
 const DECODE_PIXELS = 1_000_000
@@ -141,6 +144,8 @@ let idleTimer: Timer | undefined
 // The picture the window is for (up, or on its way), and the one under the pointer.
 let windowKey: string | undefined
 let pointerOn: string | undefined
+// The picture whose window opens once the pointer has stayed.
+let opening: string | undefined
 // Whether a session was told in a toast that there is no window, by its cause.
 let toldNoWindow = ''
 // The pictures a window could not show: the terminal's cells are theirs.
@@ -309,6 +314,7 @@ function reset () {
   drawnAt.clear()
   noWindow.clear()
   isWarmed = false
+  opening = undefined
   frameDirs.clear()
   dropped.length = 0
   index = undefined
@@ -556,7 +562,12 @@ function pointAt ($: Engine, key: string, isOver: boolean, file?: string) {
   })
   if (isOver) {
     pointerOn = key
-    void openWindow($, key, file).catch(() => undefined)
+    if (windowKey === key || opening === key) return
+    opening = key
+    void $.clock.sleep(HOVER_MS).then(() => {
+      if (opening === key) opening = undefined
+      if (pointerOn === key) return openWindow($, key, file)
+    }).catch(() => undefined)
     return
   }
   if (pointerOn === key) pointerOn = undefined
