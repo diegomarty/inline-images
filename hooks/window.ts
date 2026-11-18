@@ -15,7 +15,8 @@
 //
 // It says `.` as it starts, `ready` once it reads the file, `shown <number>` once a picture is in
 // the window, `error <number>: …` for a picture it cannot read and `error: …` where it cannot run at
-// all; and a `.` every tenth of a second, so it ends when nobody reads. The window never takes the
+// all; `hidden <number>` once it closes the window itself, as the terminal leaves the front (macOS
+// and Windows); and a `.` every tenth of a second, so it ends when nobody reads. The window never takes the
 // focus or the pointer: the terminal keeps both.
 //
 // After Image Preview's windows (https://github.com/midudev/better-claude/tree/main/plugins/image-preview),
@@ -65,6 +66,11 @@ function run () {
     return { frame: $.NSMakeRect(x, y, outer.width, outer.height), outer, inner }
   }
 
+  const frontmost = () => $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier
+  // The terminal no longer in front: another app came forward, another space or desktop is shown,
+  // or ⌘ or ⌃ is held (the keys that switch tabs and windows). No pointer leaves the picture then.
+  const isAway = () => !shown.panel.isOnActiveSpace || frontmost() !== shown.owner || ($.NSEvent.modifierFlags & (1 << 18 | 1 << 20)) !== 0
+
   let shown = null
   const hide = () => {
     if (!shown) return
@@ -75,14 +81,14 @@ function run () {
   const open = (width, height) => {
     hide()
     const place = placeFor(width, height)
-    // Borderless and non-activating; over every app window, on every space, full-screen ones too.
+    // Borderless and non-activating; over every app window, on the space it opens on, a full-screen one too.
     const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(place.frame, 128, 2, false)
     panel.level = 25
     panel.ignoresMouseEvents = true
     panel.hasShadow = true
     panel.opaque = false
     panel.backgroundColor = $.NSColor.clearColor
-    panel.collectionBehavior = 1 | 16 | 256
+    panel.collectionBehavior = 2 | 16 | 256
     panel.releasedWhenClosed = false
     const backdrop = $.NSVisualEffectView.alloc.initWithFrame($.NSMakeRect(0, 0, place.outer.width, place.outer.height))
     backdrop.material = 13
@@ -99,7 +105,7 @@ function run () {
     backdrop.addSubview(spinner)
     panel.contentView = backdrop
     panel.orderFrontRegardless
-    shown = { panel, backdrop, spinner, isWaiting: true }
+    shown = { panel, backdrop, spinner, isWaiting: true, owner: frontmost() }
     // Drawn before the picture is read.
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.01))
   }
@@ -129,6 +135,10 @@ function run () {
   for (;;) {
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.04))
     if (++beat % 3 === 0) say('.')
+    if (shown && isAway()) {
+      hide()
+      say('hidden ' + last)
+    }
     const text = $.NSString.stringWithContentsOfFileEncodingError(commands, $.NSUTF8StringEncoding, null)
     if (text.isNil()) continue
     const lines = ObjC.unwrap(text).split('\n')
@@ -286,7 +296,7 @@ $commands = $env:INLINE_IMAGES_COMMANDS
 $largest = if ($env:INLINE_IMAGES_SIZE) { [int]$env:INLINE_IMAGES_SIZE } else { 800 }
 # A form that shows without taking the focus, as a tool window, topmost, the pointer passing through.
 # Compiled once into the temp folder, then loaded from there: compiling takes a second.
-$assembly = Join-Path $env:TEMP 'inline-images-popup-2.dll'
+$assembly = Join-Path $env:TEMP 'inline-images-popup-3.dll'
 if (-not (Test-Path $assembly)) {
   try {
   Add-Type -OutputAssembly $assembly -OutputType Library -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
@@ -301,6 +311,8 @@ public class InlineImagesPopup : System.Windows.Forms.Form {
   }
   [System.Runtime.InteropServices.DllImport("user32.dll")]
   public static extern bool SetProcessDPIAware ();
+  [System.Runtime.InteropServices.DllImport("user32.dll")]
+  public static extern System.IntPtr GetForegroundWindow ();
 }
 '@
   } catch {
@@ -337,7 +349,7 @@ $turns = @([char]0x25D0, [char]0x25D3, [char]0x25D1, [char]0x25D2)
 $graphics = $form.CreateGraphics()
 $scale = $graphics.DpiX / 96
 $graphics.Dispose()
-$state = @{ last = 0; waiting = $false; beat = 0; image = $null }
+$state = @{ last = 0; waiting = $false; beat = 0; image = $null; owner = [IntPtr]::Zero }
 
 # Where a window of a picture $width by $height pixels goes (a box for the spinner where they are
 # not known): above the pointer and to its right; under it, or to its left, where there is no room;
@@ -372,6 +384,7 @@ function Open-Window ([int]$width, [int]$height) {
   $spinner.Text = [string]$turns[0]
   $spinner.Visible = $true
   Place $width $height
+  $state.owner = [InlineImagesPopup]::GetForegroundWindow()
   $form.Show()
   $form.Refresh()
   $state.waiting = $true
@@ -402,6 +415,12 @@ $timer.add_Tick({
   if ($state.beat % 3 -eq 0) {
     try { Say '.' } catch { [System.Windows.Forms.Application]::ExitThread(); return }
     if ($state.waiting) { $spinner.Text = [string]$turns[[Math]::Floor($state.beat / 3) % $turns.Count] }
+  }
+  # The terminal no longer in front: another window came forward (another desktop too), or Ctrl or
+  # Alt is held (the keys that switch tabs and windows). No pointer leaves the picture then.
+  if ($form.Visible -and (([InlineImagesPopup]::GetForegroundWindow() -ne $state.owner) -or ([System.Windows.Forms.Control]::ModifierKeys -band 'Control, Alt'))) {
+    Hide-Window
+    Say "hidden $($state.last)"
   }
   # Read letting the session write meanwhile: ReadAllText locks the file, and a write then fails.
   try {

@@ -414,6 +414,9 @@ async function readHost ($: Engine, running: Host) {
       rest = lines.pop() ?? ''
       for (const line of lines.map(line => line.trim())) {
         if (line === 'ready') running.isReady = true
+        // It closed the window itself (the terminal left the front), nothing sent since: the
+        // pointer back on the picture opens it again.
+        if (line === `hidden ${running.number}` && host === running) windowKey = undefined
         const failed = /^error (\d+): (.*)$/.exec(line)
         const key = failed ? running.shows.get(Number(failed[1])) : undefined
         if (key !== undefined) {

@@ -220,6 +220,8 @@ function world (on: On, { env = { TERM_PROGRAM: 'ghostty' } as Record<string, st
   // for want of a display.
   const windows: { argv: string[]; env: Record<string, string>; isEnded: boolean }[] = []
   const shows: { verb: string; path: string; width: number; height: number }[] = []
+  // Set, the program closes its window itself at its next read, as the real one does when the terminal leaves the front.
+  const away = { isPending: false }
   on('process.spawn', async function * ($, e) {
     const started = { argv: [...e.argv], env: { ...e.env }, isEnded: false }
     windows.push(started)
@@ -246,6 +248,10 @@ function world (on: On, { env = { TERM_PROGRAM: 'ghostty' } as Record<string, st
         }
         await clock.sleep(beatMs)
         yield { stream: 'stdout' as const, text: '.\n' }
+        if (away.isPending) {
+          away.isPending = false
+          yield { stream: 'stdout' as const, text: `hidden ${last}\n` }
+        }
       }
     } finally {
       started.isEnded = true
@@ -272,7 +278,7 @@ function world (on: On, { env = { TERM_PROGRAM: 'ghostty' } as Record<string, st
     const { Box } = $.ui.resolve(e)
     return <Box key="engine" />
   })
-  return { clock, runs, reads, exists, stats, lists, blits, files, mtimes, tracked, session, asked, box, scripts, windows, shows, written, fetches, toasts }
+  return { clock, runs, reads, exists, stats, lists, blits, files, mtimes, tracked, session, asked, box, scripts, windows, shows, away, written, fetches, toasts }
 }
 
 const startSession = ($: Engine) => $.session.start({ cwd: '/project/app', surface: 'terminal', isInteractive: true })
@@ -1136,6 +1142,21 @@ test('in a terminal that draws cells, a picture under the pointer opens in the w
   await w.clock.advance(50)
   expect(shown(w)).toEqual(['/project/app/shot.png', '/project/app/shot.png'])
   expect(w.windows).toHaveLength(1)
+})
+
+test('a window its program closed itself (the terminal left the front) opens again as the pointer comes back onto the picture', async ($, on) => {
+  const w = world(on, { files: { '/project/app/shot.png': PNG } })
+  await startSession($)
+  await readRow($, 'tu-1', '/project/app/shot.png')
+  const row = await resultRow($, 'tu-1', image(PNG))
+  await pointPicture(row)
+  await w.clock.advance(50)
+  w.away.isPending = true
+  await w.clock.advance(50)
+  // No leave came, and the pointer moves over the picture again, back in the terminal.
+  await pointPicture(row, 'move')
+  await w.clock.advance(50)
+  expect(shown(w)).toEqual(['/project/app/shot.png', '/project/app/shot.png'])
 })
 
 test('a command the window\'s file would not take is written again: the picture still shows', async ($, on) => {
