@@ -1174,6 +1174,23 @@ test('a pointer passing over a picture on its way opens no window: one opens onc
   expect(shown(w)).toEqual(['/project/app/shot.png'])
 })
 
+test('a window stays while the pointer rests on its picture, and closes once the picture is gone from under it (scrolled off), with no leave', async ($, on) => {
+  const w = world(on, { files: { '/project/app/shot.png': PNG } })
+  await startSession($)
+  await readRow($, 'tu-1', '/project/app/shot.png')
+  const row = await resultRow($, 'tu-1', image(PNG))
+  await pointPicture(row)
+  await w.clock.advance(200)
+  for (let i = 0; i < 8; i++) {
+    await row.advance(250)
+    await w.clock.advance(250)
+  }
+  expect(w.shows.at(-1)!.verb).toBe('show')
+  await row.unmount()
+  await w.clock.advance(1200)
+  expect(w.shows.at(-1)!.verb).toBe('hide')
+})
+
 test('a command the window\'s file would not take is written again: the picture still shows', async ($, on) => {
   const w = world(on, { env: CELLS, files: { '/project/app/shot.png': PNG }, busyWrites: 2 })
   await startSession($)

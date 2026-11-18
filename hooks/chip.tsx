@@ -6,7 +6,9 @@ import type { ClientModule } from 'claude-code'
 /** `label`, the chip's text; none (or no props), an unpainted region over a row the engine draws. */
 type Props = { label?: string } | null
 
-const REPEAT_MS = 50
+// While the pointer stays on it, a chip says so again a frame on, then every quarter second.
+const BEAT_MS = 50
+const BEATS_A_POST = 5
 
 const Chip: ClientModule<Props, { isOver: boolean; isPressed?: boolean }> = (props, surface) => {
   const label = props?.label
@@ -31,12 +33,15 @@ const Chip: ClientModule<Props, { isOver: boolean; isPressed?: boolean }> = (pro
     const isOver = event.type !== 'leave' && (event.type === 'enter' || isInside(event.x, event.y))
     surface.post({ isOver })
     if (isOver !== (surface.state?.isOver ?? false)) surface.setState({ isOver, isPressed: surface.state?.isPressed })
-    // Going straight from one chip to the next, the leave and the enter post in one frame, and the
-    // later replaces the other: the enter says so again a frame on.
+    // While the pointer stays, it says so again: a frame on (going straight from one chip to the
+    // next, the leave and the enter post in one frame, and the later replaces the other), then every
+    // quarter second, so the hooks module closes the window once this region is gone (scrolled off,
+    // the pointer still), when no more come. It stops as the pointer leaves, or with the region.
     if (event.type === 'enter') {
-      const stop = surface.every(REPEAT_MS, () => {
-        stop()
-        if (surface.state?.isOver) surface.post({ isOver: true })
+      let beat = 0
+      const stop = surface.every(BEAT_MS, () => {
+        if (!surface.state?.isOver) return stop()
+        if (beat++ % BEATS_A_POST === 0) surface.post({ isOver: true })
       })
     }
   })

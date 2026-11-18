@@ -70,6 +70,10 @@ const IDLE_CHECK_MS = 60 * 1000
 // The window opens once the pointer has stayed this long on a picture: one passing over pictures on
 // its way opens none.
 const HOVER_MS = 150
+// A picture under the pointer says so every quarter second (chip.tsx); none heard this long, its
+// region is gone (scrolled off, the pointer still) and the window closes: no leave comes then.
+const GONE_MS = 800
+const GONE_CHECK_MS = 250
 // A PNG drawn in cells past this many pixels is shrunk by a converter where there is one, quicker
 // than decoding it here.
 const DECODE_PIXELS = 1_000_000
@@ -144,8 +148,14 @@ let idleTimer: Timer | undefined
 // The picture the window is for (up, or on its way), and the one under the pointer.
 let windowKey: string | undefined
 let pointerOn: string | undefined
-// The picture whose window opens once the pointer has stayed.
+// The picture whose window opens once the pointer has stayed, when it was last said to be under the
+// pointer, and the timer that closes the window once that is old.
 let opening: string | undefined
+let seenAt = 0
+let goneTimer: Timer | undefined
+// The pictures drawn last where the transcript has scrolled them off: what their regions still say
+// of the pointer is old.
+const offScreen = new Set<string>()
 // Whether a session was told in a toast that there is no window, by its cause.
 let toldNoWindow = ''
 // The pictures a window could not show: the terminal's cells are theirs.
@@ -315,6 +325,9 @@ function reset () {
   noWindow.clear()
   isWarmed = false
   opening = undefined
+  offScreen.clear()
+  goneTimer?.cancel()
+  goneTimer = undefined
   frameDirs.clear()
   dropped.length = 0
   index = undefined
@@ -560,8 +573,13 @@ function pointAt ($: Engine, key: string, isOver: boolean, file?: string) {
   void $.clock.now().then(now => {
     usedAt = now
   })
+  if (isOver && offScreen.has(key)) return
   if (isOver) {
     pointerOn = key
+    void $.clock.now().then(now => {
+      seenAt = now
+    })
+    goneTimer ??= $.clock.every(GONE_CHECK_MS, () => void closeGone($).catch(() => undefined))
     if (windowKey === key || opening === key) return
     opening = key
     void $.clock.sleep(HOVER_MS).then(() => {
@@ -572,6 +590,33 @@ function pointAt ($: Engine, key: string, isOver: boolean, file?: string) {
   }
   if (pointerOn === key) pointerOn = undefined
   if (windowKey === key) closeWindow($)
+}
+
+/**
+ * A picture drawn where the transcript has scrolled it off the screen: the pointer is no longer on
+ * it, though no leave came (the pointer stayed as the rows moved), so its window closes.
+ */
+function leaveOffScreen ($: Engine, site: Site, key: string) {
+  if (site.isShown) {
+    offScreen.delete(key)
+    return
+  }
+  offScreen.add(key)
+  if (pointerOn !== key) return
+  pointerOn = undefined
+  if (windowKey === key) closeWindow($)
+}
+
+/** Closes the window of a picture not heard from in a while: its region gone with the pointer on it. */
+async function closeGone ($: Engine) {
+  if (pointerOn === undefined && windowKey === undefined) {
+    goneTimer?.cancel()
+    goneTimer = undefined
+    return
+  }
+  if ((await $.clock.now()) - seenAt < GONE_MS) return
+  pointerOn = undefined
+  closeWindow($)
 }
 
 /** The bytes a picture holds in memory: its frames' pixels, or the base64 it is sent as. */
@@ -1047,7 +1092,8 @@ function siteOf ($: Engine, e: RenderOf<'ToolResult' | 'ToolGroup' | 'UserMessag
 function pictureOf ($: Engine, site: Site, all: Record<string, Picture>, key: string, label: string, slot = 'image'): RenderElement {
   const { ui: { Box, Client, Image, Raster, Text }, requestId } = site
   if (site.canPoint && canWindow) warm($)
-  if (site.isCompact && !noWindow.has(key)) return chipOf(site, key, label, `ref:${slot}:${nameOf(key)}`)
+  if (site.isCompact && !noWindow.has(key)) return chipOf($, site, key, label, `ref:${slot}:${nameOf(key)}`)
+  leaveOffScreen($, site, key)
   const picture = all[key]
   const frames = loaded.get(key)
   if (key.startsWith('file:')) void recheck($, key).catch(() => undefined)
@@ -1078,13 +1124,14 @@ function pictureOf ($: Engine, site: Site, all: Record<string, Picture>, key: st
 }
 
 /** A picture's name over it: a chip that opens it larger in the window, where the pointer can; dim text elsewhere. */
-function labelOf (site: Site, key: string, label: string, slot: string): RenderElement {
-  if (site.canPoint && canWindow && !noWindow.has(key)) return chipOf(site, key, label, `ref:${slot}:${nameOf(key)}`)
+function labelOf ($: Engine, site: Site, key: string, label: string, slot: string): RenderElement {
+  if (site.canPoint && canWindow && !noWindow.has(key)) return chipOf($, site, key, label, `ref:${slot}:${nameOf(key)}`)
   return <site.ui.Text key={`${slot}:${key}`} dimColor wrap="truncate-end">{label}</site.ui.Text>
 }
 
 /** A chip naming a picture (`file`, an answer's): the pointer on it opens the picture in the window, a click (where clicks open) in the system's viewer. */
-function chipOf (site: Site, key: string, label: string, element: string, file?: string): RenderElement {
+function chipOf ($: Engine, site: Site, key: string, label: string, element: string, file?: string): RenderElement {
+  leaveOffScreen($, site, key)
   chips.set(`${site.requestId}/${element}`, { key, file })
   return <site.ui.Client key={element} module="./chip.tsx" props={{ label }} />
 }
@@ -1112,7 +1159,7 @@ function pastedRow ($: Engine, site: Site, all: Record<string, Picture>, ids: nu
       {shown.slice(0, count).map(id => (
         <Box key={`pasted-${id}`} flexDirection="column" flexShrink={0}>
           {pictureOf($, share, all, pasteKey(id), label(id), 'pasted')}
-          {isNamed && !site.isCompact && labelOf(share, pasteKey(id), label(id), 'label')}
+          {isNamed && !site.isCompact && labelOf($, share, pasteKey(id), label(id), 'label')}
         </Box>
       ))}
       {rest > 0 && <Text dimColor>{more(rest)}</Text>}
@@ -1454,7 +1501,7 @@ export const register: Register = (on, options) => {
       const key = loadRead($, id, output)
       const label = path ? baseName(path) : 'image'
       // A chip names its picture itself.
-      if ((reads.length > 1 || e.props.isExpanded) && !site.isCompact) drawn.push(labelOf(site, key, label, 'label'))
+      if ((reads.length > 1 || e.props.isExpanded) && !site.isCompact) drawn.push(labelOf($, site, key, label, 'label'))
       drawn.push(pictureOf($, site, all, key, label))
     }
     return withPictures(site.ui, await next(e), RESULT_INDENT, drawn)
@@ -1618,7 +1665,7 @@ export const register: Register = (on, options) => {
               </Box>
               {chips.length > 0 && (
                 <Box flexDirection="column" flexShrink={0}>
-                  {chips.map(({ chip, file }) => chipOf(site, `file:${file}`, baseName(file), chip, file))}
+                  {chips.map(({ chip, file }) => chipOf($, site, `file:${file}`, baseName(file), chip, file))}
                 </Box>
               )}
             </Box>
