@@ -187,6 +187,9 @@ const prefetched = new Set<string>()
 // The file each picture was read from (for one Claude was sent, the copy written of it), by key; and
 // the picture under each picture's click region, by `<requestId>/<region key>`.
 const sourceFiles = new Map<string, string>()
+// The bytes Claude was sent of each picture a Read returned: shown in the window and the viewer once
+// the file it read has changed (Claude wrote it again), as the picture drawn shows them.
+const sentBytes = new Map<string, { base64: string; ext: string }>()
 const openers = new Map<string, string>()
 // The pictures each block of an answer names, by the answer and the block: its text then, whether
 // every name was found, and when it was looked up. One entry a block, replaced as an answer streams
@@ -320,6 +323,7 @@ function reset () {
   chips.clear()
   prefetched.clear()
   sourceFiles.clear()
+  sentBytes.clear()
   openers.clear()
   drawnAt.clear()
   noWindow.clear()
@@ -527,7 +531,7 @@ async function openWindow ($: Engine, key: string, given?: string) {
   windowKey = key
   const picture = (await read($, pictures))[key]
   const [width, height] = picture && 'width' in picture ? [picture.width, picture.height] : [0, 0]
-  let file = given ?? sourceFiles.get(key)
+  let file = given ?? (await sourceOf($, key))
   // A picture the system's window cannot read (Tk reads PNG and GIF; System.Drawing no WebP) is
   // shown a PNG of it, the window open with its spinner meanwhile.
   if (file && !windowReads(file)) {
@@ -544,6 +548,23 @@ async function openWindow ($: Engine, key: string, given?: string) {
   noWindow.add(key)
   await tell($, 'hide')
   loseWindow($)
+}
+
+/**
+ * The file picture `key` was read from; for a Read's picture whose file has changed since (Claude
+ * wrote it again), a file of the bytes Claude was sent: the picture it read, not the one there now.
+ */
+async function sourceOf ($: Engine, key: string) {
+  const file = sourceFiles.get(key)
+  const sent = sentBytes.get(key)
+  const seen = checked.get(key)
+  if (!file || !sent || seen?.file !== file) return file
+  const mtime = await $.fs.stat(file).then(stat => stat.mtimeMs, () => -1)
+  if (mtime === seen.mtime) return file
+  const bytes = `${await cacheFolder($)}/${nameOf(key)}.source.${sent.ext}`
+  await writeBytes($, bytes, sent.base64)
+  sourceFiles.set(key, bytes)
+  return bytes
 }
 
 /** Closes the window. */
@@ -1199,7 +1220,8 @@ const filePathOf = (input: unknown) => {
 function loadRead ($: Engine, toolUseId: string, output: ReadImage) {
   const key = `read:${toolUseId}`
   void load($, key, async () => {
-    const sent: Origin = { base64: output.file.base64, ext: output.file.type.replace('image/', '').replace('jpeg', 'jpg') }
+    const sent = { base64: output.file.base64, ext: output.file.type.replace('image/', '').replace('jpeg', 'jpg') }
+    sentBytes.set(key, sent)
     const path = readPaths.get(toolUseId)
     const size = path ? await $.fs.stat(path).then(stat => stat.size, () => undefined) : undefined
     return path && size !== undefined && size === output.file.originalSize ? [{ file: path }, sent] : [sent]
@@ -1694,10 +1716,9 @@ export const register: Register = (on, options) => {
     // A click on a picture drawn: it opens in the system's viewer.
     const opened = /^open:/.test(e.element) ? openers.get(`${e.requestId}/${e.element}`) : undefined
     if (opened !== undefined) {
-      const file = sourceFiles.get(opened)
       if (data?.isClicked === true && clickOpens) {
         pointAt($, opened, false)
-        if (file) void openFile($, file)
+        void sourceOf($, opened).then(file => (file ? openFile($, file) : undefined)).catch(() => undefined)
       } else if (canWindow) pointAt($, opened, data?.isOver === true)
       return result
     }
@@ -1705,8 +1726,7 @@ export const register: Register = (on, options) => {
     if (!chip) return result
     if (data?.isClicked === true && clickOpens) {
       pointAt($, chip.key, false)
-      const file = chip.file ?? sourceFiles.get(chip.key)
-      if (file) void openFile($, file)
+      void (chip.file ? Promise.resolve(chip.file) : sourceOf($, chip.key)).then(file => (file ? openFile($, file) : undefined)).catch(() => undefined)
       return result
     }
     pointAt($, chip.key, data?.isOver === true, chip.file)

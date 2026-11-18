@@ -609,6 +609,20 @@ test('a Read row shows the bytes Claude read once its file has changed', async (
   expect(w.runs.find(run => run.argv[2]?.includes('base64 --decode >'))?.stdin).toBe(PNG)
 })
 
+test('a picture whose file Claude wrote again after reading it opens in the window as it read it, not as the file is now', async ($, on) => {
+  const w = world(on, { files: { '/project/app/sheet.png': PNG } })
+  await startSession($)
+  await readRow($, 'tu-1', '/project/app/sheet.png')
+  const row = await resultRow($, 'tu-1', image(PNG))
+  // Drawn from the file, then the file is written again: another picture, another mtime.
+  w.files['/project/app/sheet.png'] = padded(PNG, 200)
+  w.mtimes['/project/app/sheet.png'] = 9000
+  await pointPicture(row)
+  await w.clock.advance(200)
+  expect(shown(w)).toEqual([expect.stringMatching(/\.source\.png$/)])
+  expect(w.runs.find(run => run.argv[2]?.includes('base64 --decode >'))?.stdin).toBe(PNG)
+})
+
 test('a picture Claude writes after answering is drawn, once the index is old', async ($, on) => {
   const w = world(on, { tracked: ['src/index.ts'] })
   await startSession($)
