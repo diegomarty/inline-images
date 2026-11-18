@@ -821,7 +821,7 @@ test('/images off stops the GIFs playing', async ($, on) => {
 
 // --- The strip above the prompt: the draft's pictures, before it is sent.
 
-const BAND = { hasSurvey: false, isWorking: false, maxRows: 20, bodyColumns: 100, scroll: { offset: 0, bodyRows: 20 }, view: {} }
+const BAND = { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 20, bodyColumns: 100, scroll: { offset: 0, bodyRows: 20 }, view: {} }
 const strip = ($: Engine) => $.ui.mount({ plugin: 'inline-images', surface: 'terminal', component: 'AbovePrompt', props: BAND, viewport: SCREEN })
 const FOLDER = '/tmp/claude-501/-project-app/s-1/images'
 
