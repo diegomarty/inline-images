@@ -141,6 +141,8 @@ let idleTimer: Timer | undefined
 // The picture the window is for (up, or on its way), and the one under the pointer.
 let windowKey: string | undefined
 let pointerOn: string | undefined
+// Whether a session was told in a toast that there is no window, by its cause.
+let toldNoWindow = ''
 // The pictures a window could not show: the terminal's cells are theirs.
 const noWindow = new Set<string>()
 let temp: string | undefined
@@ -376,9 +378,7 @@ async function launchHost ($: Engine) {
   if (!canWindow) return undefined
   // Ended on its own too often: the terminal's drawing is all.
   if (hostStarts >= WINDOW_STARTS) {
-    canWindow = false
-    $.ui.log(`inline-images: no window (its program ended ${WINDOW_STARTS} times); the terminal shows the pictures`, { to: 'debug' })
-    loseWindow($)
+    noWindowHere($, `its program ended ${WINDOW_STARTS} times`)
     return undefined
   }
   hostStarts++
@@ -435,9 +435,21 @@ async function readHost ($: Engine, running: Host) {
   windowKey = undefined
   // Ended before it was ready, or saying it cannot run here: the terminal's drawing is all.
   if (running.isReady && !/^error: /m.test(said)) return
+  noWindowHere($, said.trim().slice(0, 300) || 'the program could not start')
+}
+
+/**
+ * No window for the rest of the session: the terminal shows the pictures. Said in the debug log, and
+ * in a toast once a session, so a hover that opens nothing is not a mystery.
+ */
+function noWindowHere ($: Engine, reason: string) {
   canWindow = false
-  $.ui.log(`inline-images: no window (${said.trim().slice(0, 300) || 'the program could not start'}); the terminal shows the pictures`, { to: 'debug' })
+  $.ui.log(`inline-images: no window (${reason}); the terminal shows the pictures`, { to: 'debug' })
   loseWindow($)
+  const id = sessionId ?? '-'
+  if (toldNoWindow === id) return
+  toldNoWindow = id
+  $.ui.toast(`Inline Images: no window by the pointer here (${reason.split('\n')[0]!.replace(/^error: /, '')}); the pictures stay in the terminal.`, { timeoutMs: UPDATE_TOAST_MS })
 }
 
 /**

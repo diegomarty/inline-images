@@ -1540,6 +1540,8 @@ test('a program that keeps ending on its own sends the pictures back to the term
   expect(w.windows).toHaveLength(3)
   expect(await row.find({ key: 'ref:0' })).toBeUndefined()
   expect(await row.find({ type: 'Image' })).toBeDefined()
+  // Said once, so a hover that opens nothing is not a mystery.
+  expect(w.toasts.filter(toast => toast.includes('no window by the pointer'))).toHaveLength(1)
 })
 
 test('pressed on a picture, dragged off it and let go outside, the window closes', async ($, on) => {
