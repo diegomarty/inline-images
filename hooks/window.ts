@@ -15,9 +15,9 @@
 //
 // It says `.` as it starts, `ready` once it reads the file, `shown <number>` once a picture is in
 // the window, `error <number>: …` for a picture it cannot read and `error: …` where it cannot run at
-// all; `hidden <number>` once it closes the window itself, as the terminal leaves the front (macOS
-// and Windows); and a `.` every tenth of a second, so it ends when nobody reads. The window never takes the
-// focus or the pointer: the terminal keeps both.
+// all; `hidden <number>` once it closes the window itself, or will not open it, as the terminal is
+// not in front or the pointer not on it (macOS and Windows); and a `.` every tenth of a second, so it
+// ends when nobody reads. The window never takes the focus or the pointer: the terminal keeps both.
 //
 // After Image Preview's windows (https://github.com/midudev/better-claude/tree/main/plugins/image-preview),
 // MIT © Miguel Ángel Durán (midudev).
@@ -67,9 +67,18 @@ function run () {
   }
 
   const frontmost = () => $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier
+  // The app whose window is under the pointer; 0 for the desktop (Finder's, below the windows), the
+  // Dock and the menu bar.
+  const under = () => {
+    const list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(8, $.NSWindow.windowNumberAtPointBelowWindowWithWindowNumber($.NSEvent.mouseLocation, 0)))
+    if (!list.count || ObjC.unwrap(list.objectAtIndex(0).objectForKey('kCGWindowLayer')) !== 0) return 0
+    return ObjC.unwrap(list.objectAtIndex(0).objectForKey('kCGWindowOwnerPID'))
+  }
   // The terminal no longer in front: another app came forward, another space or desktop is shown,
-  // or ⌘ or ⌃ is held (the keys that switch tabs and windows). No pointer leaves the picture then.
-  const isAway = () => !shown.panel.isOnActiveSpace || frontmost() !== shown.owner || ($.NSEvent.modifierFlags & (1 << 18 | 1 << 20)) !== 0
+  // or ⌘ or ⌃ is held (the keys that switch tabs and windows). Or the pointer off the terminal's
+  // windows: it left by an edge, and the terminal says no more where it is. No pointer leaves the
+  // picture then.
+  const isAway = () => !shown.panel.isOnActiveSpace || frontmost() !== shown.owner || ($.NSEvent.modifierFlags & (1 << 18 | 1 << 20)) !== 0 || under() !== shown.owner
 
   let shown = null
   const hide = () => {
@@ -149,7 +158,15 @@ function run () {
     if (verb === 'quit') return
     if (verb === 'hide') hide()
     if (verb !== 'show') continue
-    if (!(shown && shown.isWaiting && file)) open(Number(width), Number(height))
+    if (!(shown && shown.isWaiting && file)) {
+      // A pointer said on a picture, though not on the app in front: it left the terminal by an edge.
+      if (under() !== frontmost()) {
+        hide()
+        say('hidden ' + number)
+        continue
+      }
+      open(Number(width), Number(height))
+    }
     if (file) fill(number, file)
   }
 }
@@ -296,7 +313,7 @@ $commands = $env:INLINE_IMAGES_COMMANDS
 $largest = if ($env:INLINE_IMAGES_SIZE) { [int]$env:INLINE_IMAGES_SIZE } else { 800 }
 # A form that shows without taking the focus, as a tool window, topmost, the pointer passing through.
 # Compiled once into the temp folder, then loaded from there: compiling takes a second.
-$assembly = Join-Path $env:TEMP 'inline-images-popup-3.dll'
+$assembly = Join-Path $env:TEMP 'inline-images-popup-4.dll'
 if (-not (Test-Path $assembly)) {
   try {
   Add-Type -OutputAssembly $assembly -OutputType Library -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
@@ -313,6 +330,10 @@ public class InlineImagesPopup : System.Windows.Forms.Form {
   public static extern bool SetProcessDPIAware ();
   [System.Runtime.InteropServices.DllImport("user32.dll")]
   public static extern System.IntPtr GetForegroundWindow ();
+  [System.Runtime.InteropServices.DllImport("user32.dll")]
+  public static extern System.IntPtr WindowFromPoint (System.Drawing.Point point);
+  [System.Runtime.InteropServices.DllImport("user32.dll")]
+  public static extern System.IntPtr GetAncestor (System.IntPtr window, uint flags);
 }
 '@
   } catch {
@@ -378,6 +399,8 @@ function Hide-Window {
 }
 
 # The window at once, a spinner in it.
+# The top window under the pointer.
+function Get-Under { [InlineImagesPopup]::GetAncestor([InlineImagesPopup]::WindowFromPoint([System.Windows.Forms.Cursor]::Position), 2) }
 function Open-Window ([int]$width, [int]$height) {
   Hide-Window
   $box.Visible = $false
@@ -417,8 +440,9 @@ $timer.add_Tick({
     if ($state.waiting) { $spinner.Text = [string]$turns[[Math]::Floor($state.beat / 3) % $turns.Count] }
   }
   # The terminal no longer in front: another window came forward (another desktop too), or Ctrl or
-  # Alt is held (the keys that switch tabs and windows). No pointer leaves the picture then.
-  if ($form.Visible -and (([InlineImagesPopup]::GetForegroundWindow() -ne $state.owner) -or ([System.Windows.Forms.Control]::ModifierKeys -band 'Control, Alt'))) {
+  # Alt is held (the keys that switch tabs and windows). Or the pointer off the terminal's window:
+  # it left by an edge, and the terminal says no more where it is. No pointer leaves the picture then.
+  if ($form.Visible -and (([InlineImagesPopup]::GetForegroundWindow() -ne $state.owner) -or ([System.Windows.Forms.Control]::ModifierKeys -band 'Control, Alt') -or ((Get-Under) -ne $state.owner))) {
     Hide-Window
     Say "hidden $($state.last)"
   }
@@ -434,7 +458,11 @@ $timer.add_Tick({
     'quit' { $timer.Stop(); [System.Windows.Forms.Application]::ExitThread() }
     'hide' { Hide-Window }
     'show' {
-      if (-not ($state.waiting -and $lines[2])) { Open-Window ([int]$lines[3]) ([int]$lines[4]) }
+      if (-not ($state.waiting -and $lines[2])) {
+        # A pointer said on a picture, though not on the window in front: it left the terminal by an edge.
+        if ((Get-Under) -ne [InlineImagesPopup]::GetForegroundWindow()) { Hide-Window; Say "hidden $number"; return }
+        Open-Window ([int]$lines[3]) ([int]$lines[4])
+      }
       if ($lines[2]) { Fill $number $lines[2] }
     }
   }
