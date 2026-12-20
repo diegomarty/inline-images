@@ -1752,3 +1752,57 @@ test('nothing is asked with CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC set', async
   await w.clock.advance(10)
   expect(w.fetches).toEqual([])
 })
+
+
+// --- Claude Code's own thumbnails, beside these pictures.
+
+const DOUBLED = { TERM_PROGRAM: 'ghostty', CLAUDE_CODE_EXECPATH: '/Users/me/.local/share/claude/versions/2.1.353' }
+const isDoubledToast = (toast: string) => toast.includes('CLAUDE_CODE_IMAGE_THUMBNAILS')
+
+test("where Claude Code's thumbnails show too, a toast says once, across sessions, how to keep these alone", async ($, on) => {
+  const w = world(on, { env: DOUBLED, files: { '/project/app/shot.png': PNG } })
+  await startSession($)
+  const row = await readResult($, image(PNG))
+  await w.clock.advance(10)
+  expect(w.toasts.filter(isDoubledToast)).toEqual([expect.stringMatching(/each picture shows twice/)])
+  await row.unmount()
+  // Said in a file the next session reads: it says nothing.
+  w.files['/tmp/claude-501/inline-images/thumbnails.json'] = new TextEncoder().encode(w.written['/tmp/claude-501/inline-images/thumbnails.json']!).toBase64()
+  await startSession($)
+  await readResult($, image(PNG))
+  await w.clock.advance(10)
+  expect(w.toasts.filter(isDoubledToast)).toHaveLength(1)
+})
+
+for (const [name, env] of [
+  ['a version before the thumbnails', { ...DOUBLED, CLAUDE_CODE_EXECPATH: '/Users/me/.local/share/claude/versions/2.1.352' }],
+  ['no version known', { TERM_PROGRAM: 'ghostty' }],
+  ['the thumbnails turned off', { ...DOUBLED, CLAUDE_CODE_IMAGE_THUMBNAILS: '0' }],
+  ['Bedrock', { ...DOUBLED, CLAUDE_CODE_USE_BEDROCK: '1' }],
+  ['a terminal with no thumbnails', { ...DOUBLED, TERM_PROGRAM: 'iTerm.app' }],
+  ['tmux', { ...DOUBLED, TMUX: '/tmp/tmux-501/default,1,0' }],
+] as const) {
+  test(`no thumbnails toast with ${name}`, async ($, on) => {
+    const w = world(on, { env, files: { '/project/app/shot.png': PNG } })
+    await startSession($)
+    await readResult($, image(PNG))
+    await w.clock.advance(10)
+    expect(w.toasts.filter(isDoubledToast)).toEqual([])
+  })
+}
+
+test('the version is read from the agent name where the path does not hold it', async ($, on) => {
+  const w = world(on, { env: { TERM: 'xterm-kitty', AI_AGENT: 'claude-code_2-1-360_agent' }, files: { '/project/app/shot.png': PNG } })
+  await startSession($)
+  await readResult($, image(PNG))
+  await w.clock.advance(10)
+  expect(w.toasts.filter(isDoubledToast)).toHaveLength(1)
+})
+
+test('no thumbnails toast outside fullscreen, where Claude Code draws none', async ($, on) => {
+  const w = world(on, { env: DOUBLED, files: { '/project/app/shot.png': PNG } })
+  await startSession($)
+  await $.ui.mount({ plugin: 'inline-images', surface: 'terminal', component: 'ToolResult', requestId: 'tu-1', props: { tool_use_id: 'tu-1', tool: 'Read', output: image(PNG), isErrored: false }, viewport: { ...SCREEN, isFullscreen: false } })
+  await w.clock.advance(10)
+  expect(w.toasts.filter(isDoubledToast)).toEqual([])
+})

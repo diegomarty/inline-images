@@ -61,6 +61,16 @@ There is no window off the fullscreen interface (with no pointer to follow, as i
 
 `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1` sends the bytes to a terminal Claude Code does not know draws pictures, shrunk to 1024 pixels and 2 MB.
 
+### With Claude Code's own thumbnails
+
+Claude Code 2.1.353 and later draws thumbnails of pictures too, in the fullscreen transcript in Ghostty and kitty, on Anthropic's API (not on Bedrock, Vertex or Foundry); a click opens one. There each picture shows twice: its thumbnail and the mod's. The mod sees where that happens, and the first time it does, a toast says how to keep the mod's alone, with the name over it and the window on hover. Add this to `~/.claude/settings.json`:
+
+```json
+{ "env": { "CLAUDE_CODE_IMAGE_THUMBNAILS": "0" } }
+```
+
+Anywhere else (other terminals, Windows, off fullscreen, tmux, other providers) Claude Code draws no thumbnails, and nothing changes.
+
 ### The VS Code extension, the desktop and mobile apps
 
 The VS Code extension's panel and the desktop app draw what Claude reads and what you paste themselves; what they cannot draw is a picture from this machine's files. So there the mod draws the local pictures an answer embeds (`![alt](path)`) or names (`docs/media/demo.gif`, or just `demo.gif`) under the answer, each named, side by side; the answer itself is drawn by the app, as ever. Each picture is an Svg holding it as a data URI: a PNG or GIF small enough goes as it is (a GIF keeps playing), any other is shrunk to a JPEG till it fits, drawn 480 points wide at most. Shrinking needs a converter (`sips` on macOS, PowerShell on Windows, ImageMagick on Linux).

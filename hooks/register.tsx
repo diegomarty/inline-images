@@ -106,6 +106,9 @@ const VERSION = '0.6.3'
 const LATEST_RELEASE = 'https://api.github.com/repos/diegomarty/inline-images/releases/latest'
 const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000
 const UPDATE_TOAST_MS = 15000
+// Claude Code draws its own thumbnails from this version on: in fullscreen, in Ghostty and kitty, on
+// Anthropic's API, unless CLAUDE_CODE_IMAGE_THUMBNAILS is 0. There each picture shows twice.
+const THUMBNAILS_SINCE = '2.1.353'
 // A picture an answer names without drawing it: in a link's target, in code, or bare. A bare one
 // starts where a word does: tried from inside a long word, each try would scan to its end.
 const REFERENCE = /\]\(\s*<?([^)\s>]+\.(?:png|jpe?g|gif|webp))>?[^)]*\)|`([^`\n]+\.(?:png|jpe?g|gif|webp))`|(?<![\w@%+.~:\\/-])((?:[A-Za-z]:)?(?:~|\.{1,2})?[\\/]?[\w@%+.-]+(?:[\\/][\w@%+.-]+)*\.(?:png|jpe?g|gif|webp))(?![\w\\/])/gi
@@ -124,6 +127,8 @@ let graphics: 'none' | 'file' | 'bytes' = 'none'
 // runs on: whether it can, the window open now, and the picture under the pointer.
 let isItermPending = false
 let canWindow = false
+// Whether Claude Code's thumbnails show beside these pictures, once in fullscreen: said once.
+let isDoubled = false
 // The window's program, one a session (window.ts): what it says, the file it is told what to do in,
 // the number of the last thing told, what is still to be written there, and the picture each show
 // was for.
@@ -364,8 +369,12 @@ function loseWindow ($: Engine) {
   $.ui.invalidate('ui.render')
 }
 
-/** Settles iTerm2's way at the first drawing: pixels in fullscreen, cells elsewhere. */
-function settle (e: { surface: string; viewport?: { isFullscreen?: boolean } }) {
+/** Settles iTerm2's way at the first drawing: pixels in fullscreen, cells elsewhere. And says where Claude Code's thumbnails double the pictures. */
+function settle ($: Engine, e: { surface: string; viewport?: { isFullscreen?: boolean } }) {
+  if (isDoubled && isOn && e.surface === 'terminal' && e.viewport?.isFullscreen === true) {
+    isDoubled = false
+    void tellDoubled($).catch(() => undefined)
+  }
   if (!isItermPending || e.surface !== 'terminal' || e.viewport === undefined) return
   isItermPending = false
   graphics = e.viewport.isFullscreen === false ? 'none' : 'bytes'
@@ -683,6 +692,26 @@ async function checkUpdate ($: Engine) {
   const isNews = /^\d+\.\d+\.\d+$/.test(latest) && isLater(latest, VERSION) && known.told !== latest
   await $.fs.write(file, JSON.stringify({ checkedAt: now, told: isNews ? latest : known.told }))
   if (isNews) $.ui.toast(`Inline Images ${latest} is out (this is ${VERSION}). To update: /plugin, then Marketplaces, inline-images, Update.`, { timeoutMs: UPDATE_TOAST_MS })
+}
+
+/**
+ * Whether Claude Code draws its own thumbnails of pictures (Ghostty and kitty are checked apart): a
+ * version that has them, known from where it runs, on Anthropic's API, not turned off.
+ */
+async function hasThumbnails ($: Engine) {
+  const isSet = (value?: string) => /^(1|true|yes|on)$/i.test(value ?? '')
+  if (/^(0|false|no|off)$/i.test((await $.env.get('CLAUDE_CODE_IMAGE_THUMBNAILS')) ?? '')) return false
+  if (isSet(await $.env.get('CLAUDE_CODE_USE_BEDROCK')) || isSet(await $.env.get('CLAUDE_CODE_USE_VERTEX')) || isSet(await $.env.get('CLAUDE_CODE_USE_FOUNDRY'))) return false
+  const [, a, b, c] = /(\d+)\.(\d+)\.(\d+)$/.exec((await $.env.get('CLAUDE_CODE_EXECPATH')) ?? '') ?? /claude-code_(\d+)-(\d+)-(\d+)/.exec((await $.env.get('AI_AGENT')) ?? '') ?? []
+  return a !== undefined && !isLater(THUMBNAILS_SINCE, `${a}.${b}.${c}`)
+}
+
+/** Says once, across sessions, how to keep one picture where Claude Code's thumbnails double them. */
+async function tellDoubled ($: Engine) {
+  const file = `${(temp ??= await tempFolder($))}/inline-images/thumbnails.json`
+  if (await $.fs.read(file).then(() => true, () => false)) return
+  await $.fs.write(file, '{"told":true}')
+  $.ui.toast('Inline Images: Claude Code draws its own thumbnails here too, so each picture shows twice. To keep these alone, add "env": { "CLAUDE_CODE_IMAGE_THUMBNAILS": "0" } to ~/.claude/settings.json.', { timeoutMs: UPDATE_TOAST_MS })
 }
 
 async function sweepOld ($: Engine) {
@@ -1388,6 +1417,7 @@ export const register: Register = (on, options) => {
     // iTerm2 3.5 and later is sent the bytes, in fullscreen: the first drawing settles it.
     const [major = 0, minor = 0] = ((await $.env.get('TERM_PROGRAM_VERSION')) ?? '').split('.').map(Number)
     isItermPending = graphics === 'none' && !isTmux && program === 'iTerm.app' && (major > 3 || (major === 3 && minor >= 5))
+    isDoubled = isNative && !isTmux && (await hasThumbnails($))
     // A window by the pointer, on the desktop the session runs on: not over ssh, another machine's.
     canWindow = options.window !== false && e.isInteractive && !isRemote && (await canShowWindows($))
     // A newer version, said in a toast: in a session someone works in.
@@ -1462,7 +1492,7 @@ export const register: Register = (on, options) => {
   // Above the prompt, while you write: the pictures pasted in the draft, side by side, each named,
   // small; a click opens one. Sent, they show under the prompt, the same pictures read once.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    settle(e)
+    settle($, e)
     if (!isOn || e.surface !== 'terminal' || e.props.hasSurvey) return next(e)
     const ids = await read($, draft)
     if (ids.length === 0) return next(e)
@@ -1492,7 +1522,7 @@ export const register: Register = (on, options) => {
 
   // A Read of a picture: the picture under its `⎿ Read image` line.
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    settle(e)
+    settle($, e)
     if (!isOn) return next(e)
     if (e.surface !== 'terminal' || e.props.tool !== 'Read' || e.props.isErrored || !isReadImage(e.props.output)) return next(e)
     await follow($)
@@ -1504,7 +1534,7 @@ export const register: Register = (on, options) => {
 
   // A run of reads folded into one line: each picture read, named, under the line.
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
-    settle(e)
+    settle($, e)
     if (!isOn) return next(e)
     // Folded, the group is one count line; unfolded (--verbose, the ctrl+o transcript outside
     // fullscreen), a row a call, which draws its result inline with no ToolResult of its own: either
@@ -1531,7 +1561,7 @@ export const register: Register = (on, options) => {
 
   // A prompt you sent with pictures pasted in: the pictures under it, side by side.
   on('ui.render', { component: 'UserMessage' }, async ($, e, next) => {
-    settle(e)
+    settle($, e)
     if (!isOn) return next(e)
     if (e.surface !== 'terminal' || e.props.origin.kind !== 'composer') return next(e)
     const ids = idsIn(e.props.text)
@@ -1548,7 +1578,7 @@ export const register: Register = (on, options) => {
   // only names; the pointer on a chip opens that picture in a card over the rows above, a click opens
   // it in the system's viewer. Elsewhere (no pointer) the engine draws it, the embedded pictures under it.
   on('ui.render', { component: 'AssistantMessage' }, async ($, e, next) => {
-    settle(e)
+    settle($, e)
     if (!isOn) return next(e)
     if (!markdown) return next(e)
     const text = e.props.text
