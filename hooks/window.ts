@@ -34,6 +34,8 @@ function run () {
   say('.')
   const commands = read('INLINE_IMAGES_COMMANDS')
   const largest = Number(read('INLINE_IMAGES_SIZE')) || 800
+  // The system check's: a machine with no pointer over a window, where the window opens all the same.
+  const isAnywhere = read('INLINE_IMAGES_ANYWHERE') === '1'
   const pad = 6
   const gap = 18
   // An accessory app: no Dock icon, never the active one.
@@ -78,7 +80,7 @@ function run () {
   // or ⌘ or ⌃ is held (the keys that switch tabs and windows). Or the pointer off the terminal's
   // windows: it left by an edge, and the terminal says no more where it is. No pointer leaves the
   // picture then.
-  const isAway = () => !shown.panel.isOnActiveSpace || frontmost() !== shown.owner || ($.NSEvent.modifierFlags & (1 << 18 | 1 << 20)) !== 0 || under() !== shown.owner
+  const isAway = () => !shown.panel.isOnActiveSpace || frontmost() !== shown.owner || ($.NSEvent.modifierFlags & (1 << 18 | 1 << 20)) !== 0 || (!isAnywhere && under() !== shown.owner)
 
   let shown = null
   const hide = () => {
@@ -160,7 +162,7 @@ function run () {
     if (verb !== 'show') continue
     if (!(shown && shown.isWaiting && file)) {
       // A pointer said on a picture, though not on the app in front: it left the terminal by an edge.
-      if (under() !== frontmost()) {
+      if (!isAnywhere && under() !== frontmost()) {
         hide()
         say('hidden ' + number)
         continue
@@ -311,6 +313,8 @@ Say '.'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $commands = $env:INLINE_IMAGES_COMMANDS
 $largest = if ($env:INLINE_IMAGES_SIZE) { [int]$env:INLINE_IMAGES_SIZE } else { 800 }
+# The system check's: a machine with no pointer over a window, where the window opens all the same.
+$anywhere = $env:INLINE_IMAGES_ANYWHERE -eq '1'
 # A form that shows without taking the focus, as a tool window, topmost, the pointer passing through.
 # Compiled once into the temp folder, then loaded from there: compiling takes a second.
 $assembly = Join-Path $env:TEMP 'inline-images-popup-4.dll'
@@ -442,7 +446,7 @@ $timer.add_Tick({
   # The terminal no longer in front: another window came forward (another desktop too), or Ctrl or
   # Alt is held (the keys that switch tabs and windows). Or the pointer off the terminal's window:
   # it left by an edge, and the terminal says no more where it is. No pointer leaves the picture then.
-  if ($form.Visible -and (([InlineImagesPopup]::GetForegroundWindow() -ne $state.owner) -or ([System.Windows.Forms.Control]::ModifierKeys -band 'Control, Alt') -or ((Get-Under) -ne $state.owner))) {
+  if ($form.Visible -and (([InlineImagesPopup]::GetForegroundWindow() -ne $state.owner) -or ([System.Windows.Forms.Control]::ModifierKeys -band 'Control, Alt') -or (-not $anywhere -and (Get-Under) -ne $state.owner))) {
     Hide-Window
     Say "hidden $($state.last)"
   }
@@ -460,7 +464,7 @@ $timer.add_Tick({
     'show' {
       if (-not ($state.waiting -and $lines[2])) {
         # A pointer said on a picture, though not on the window in front: it left the terminal by an edge.
-        if ((Get-Under) -ne [InlineImagesPopup]::GetForegroundWindow()) { Hide-Window; Say "hidden $number"; return }
+        if (-not $anywhere -and (Get-Under) -ne [InlineImagesPopup]::GetForegroundWindow()) { Hide-Window; Say "hidden $number"; return }
         Open-Window ([int]$lines[3]) ([int]$lines[4])
       }
       if ($lines[2]) { Fill $number $lines[2] }

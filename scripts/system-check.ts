@@ -152,7 +152,7 @@ if (await canShowWindows($)) {
   const commands = join(root, 'window.txt')
   writeFileSync(commands, '')
   const command = await windowCommand($, commands, 200)
-  const child = spawn(command.argv[0]!, command.argv.slice(1), { env: { ...process.env, ...command.env } })
+  const child = spawn(command.argv[0]!, command.argv.slice(1), { env: { ...process.env, ...command.env, INLINE_IMAGES_ANYWHERE: '1' } })
   let out = ''
   child.stdout.on('data', chunk => { out += chunk })
   child.stderr.on('data', chunk => { out += chunk })
